@@ -17,7 +17,13 @@ import java.util.TreeMap;
  * Snapshot keys, one fact each:
  *   pkg.&lt;name&gt;        signing certificate digest of an installed app, + " off" while disabled
  *   ver.&lt;name&gt;        its version code (an update, which is how a vendor's tracker comes back)
- *   sys.build         the Fire OS build
+ *   sys.build / sys.adb_secure / sys.adb_port / sys.home   Fire OS build, adb key check, adb port, HOME app
+ *   perm.&lt;pkg&gt;/&lt;perm&gt;   a powerful permission granted to a non-system app (pm grant over adb)
+ *   op.&lt;pkg&gt;/&lt;op&gt;       a powerful app-op allowed for a non-system app
+ *   doze.&lt;pkg&gt;        a non-system app exempt from battery limits (free to run in the background)
+ *   bt.&lt;address&gt;      a paired Bluetooth device (its name)
+ *   ca.&lt;alias&gt;        a user-installed CA certificate (its subject)
+ *   net.dns / net.vpn  the router's DNS servers; whether a VPN (the DNS filter) is up
  *   set.&lt;ns&gt;.&lt;name&gt;  a watched setting's value ("" when unset)
  *   a11y.&lt;component&gt;   an enabled accessibility service
  *   notif.&lt;component&gt;  an enabled notification listener
@@ -29,10 +35,11 @@ import java.util.TreeMap;
 public final class WatchCore {
     private WatchCore() {}
 
+    public static final String PERM = "perm.", OP = "op.", DOZE = "doze.", BT = "bt.", CA = "ca.", NET = "net.";
     public static final String PKG = "pkg.", VER = "ver.", SYS = "sys.", META = "watch.", SET = "set.", A11Y = "a11y.", NOTIF = "notif.", IME = "ime.", ADMIN = "admin.";
     public static final String COUNT = "count", OFF = " off";
     /** Snapshot format; a baseline of another version is recorded again. */
-    public static final String VERSION_KEY = META + "v", VERSION = "2";
+    public static final String VERSION_KEY = META + "v", VERSION = "3";
 
     public static final class Snapshot {
         public final Map<String, String> facts = new TreeMap<>();
@@ -90,14 +97,16 @@ public final class WatchCore {
             if (old == null) {
                 // A setting the baseline never recorded (a newer watch list) is not a change;
                 // a new app's version is part of "New app".
-                if (k.startsWith(SET) || k.startsWith(VER) || k.startsWith(SYS)) continue;
+                if (k.startsWith(SET) || k.startsWith(VER) || k.startsWith(SYS) || k.startsWith(NET)) continue;
                 added.add(new Finding(k + "+", addedText(k, v, current.notes.get(k))));
             } else if (!old.equals(v)) {
                 changed.add(new Finding(k + "=" + v, changedText(k, old, v)));
             }
         }
         for (String k : baseline.facts.keySet()) {
-            if (k.startsWith(SET) || k.startsWith(VER) || k.startsWith(SYS) || k.startsWith(META)
+            // Grants vanish with their app (reported as "App removed"); a revoked grant is no threat.
+            if (k.startsWith(SET) || k.startsWith(VER) || k.startsWith(SYS) || k.startsWith(META) || k.startsWith(NET)
+                    || k.startsWith(PERM) || k.startsWith(OP) || k.startsWith(DOZE)
                     || current.facts.containsKey(k)) continue;
             removed.add(new Finding(k + "-", removedText(k)));
         }
@@ -110,6 +119,17 @@ public final class WatchCore {
     private static String addedText(String k, String v, String note) {
         String tail = note == null || note.isEmpty() ? "" : " · " + note;
         if (k.startsWith(PKG)) return (v.endsWith(OFF) ? "New app (off): " : "New app: ") + name(k, PKG) + tail;
+        if (k.startsWith(PERM)) {
+            String[] pp = name(k, PERM).split("/", 2);
+            return "App granted " + shortPerm(pp.length > 1 ? pp[1] : "?") + ": " + pp[0];
+        }
+        if (k.startsWith(OP)) {
+            String[] pp = name(k, OP).split("/", 2);
+            return "App allowed to " + opLabel(pp.length > 1 ? pp[1] : "?") + ": " + pp[0];
+        }
+        if (k.startsWith(DOZE)) return "App exempt from battery limits (runs in background): " + name(k, DOZE);
+        if (k.startsWith(BT)) return "New Bluetooth device paired: " + shown(v);
+        if (k.startsWith(CA)) return "User CA certificate added (can read encrypted traffic): " + shown(v);
         if (k.startsWith(A11Y)) return "New accessibility service: " + name(k, A11Y);
         if (k.startsWith(NOTIF)) return "New notification reader: " + name(k, NOTIF);
         if (k.startsWith(IME)) return "New keyboard: " + name(k, IME);
@@ -124,18 +144,43 @@ public final class WatchCore {
             return now.endsWith(OFF) ? "App turned off: " + name(k, PKG) : "App turned back on: " + name(k, PKG);
         }
         if (k.startsWith(VER)) return "App updated: " + name(k, VER) + " (" + old + " → " + now + ")";
-        if (k.startsWith(SYS)) return "Fire OS changed: " + shown(now) + " (was " + shown(old) + ")";
+        if (k.equals(SYS + "build")) return "Fire OS changed: " + shown(now) + " (was " + shown(old) + ")";
+        if (k.equals(SYS + "adb_secure")) return "1".equals(now) ? "ADB key check back on"
+                : "ADB key check OFF: any computer can connect (ro.adb.secure=" + shown(now) + ")";
+        if (k.equals(SYS + "adb_port")) return "ADB port changed: " + shown(now) + " (was " + shown(old) + ")";
+        if (k.equals(SYS + "home")) return "HOME app changed: " + shown(now) + " (was " + shown(old) + ")";
+        if (k.equals(NET + "dns")) return "Router DNS changed: " + shown(now) + " (was " + shown(old) + ")";
+        if (k.equals(NET + "vpn")) return "down".equals(now) ? "DNS filter (VPN) is down: trackers aren't blocked" : "A VPN came up";
+        if (k.startsWith(BT)) return "Bluetooth device renamed: " + shown(now) + " (was " + shown(old) + ")";
         if (k.startsWith(SET)) return "Setting " + name(k, SET) + " = " + shown(now) + " (was " + shown(old) + ")";
         return "Changed: " + k;
     }
 
     private static String removedText(String k) {
         if (k.startsWith(PKG)) return "App removed: " + name(k, PKG);
+        if (k.startsWith(BT)) return "Bluetooth device unpaired: " + name(k, BT);
+        if (k.startsWith(CA)) return "User CA certificate removed: " + name(k, CA);
         if (k.startsWith(A11Y)) return "Accessibility service off: " + name(k, A11Y);
         if (k.startsWith(NOTIF)) return "Notification reader off: " + name(k, NOTIF);
         if (k.startsWith(IME)) return "Keyboard removed: " + name(k, IME);
         if (k.startsWith(ADMIN)) return "Device admin removed: " + name(k, ADMIN);
         return "Gone: " + k;
+    }
+
+    private static String shortPerm(String p) {
+        return p.startsWith("android.permission.") ? p.substring("android.permission.".length()) : p;
+    }
+
+    private static String opLabel(String op) {
+        switch (op) {
+            case "system_alert_window": return "draw over other apps";
+            case "write_settings": return "change system settings";
+            case "request_install_packages": return "install apps";
+            case "get_usage_stats": return "see which apps you use";
+            case "project_media": return "capture the screen";
+            case "manage_external_storage": return "read all files";
+            default: return op;
+        }
     }
 
     private static String name(String k, String prefix) {

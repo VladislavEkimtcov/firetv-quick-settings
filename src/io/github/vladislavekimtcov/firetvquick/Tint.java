@@ -367,7 +367,7 @@ public final class Tint extends Service {
         try {
             logcat = new ProcessBuilder("logcat", "-b", "default", "-b", "events", "-v", "brief", "-T", "1",
                     "DispService:I", "FireTVKeyPolicyManager:I", "am_proc_start:I", "am_proc_died:I",
-                    "WindowManager:W", "ContextImpl:W", "*:S")
+                    "WindowManager:W", "ContextImpl:W", "adbd:I", "*:S")
                     .redirectErrorStream(true).start();
         } catch (IOException e) {
             Log.w(TAG, "logcat did not start", e);
@@ -379,6 +379,11 @@ public final class Tint extends Service {
                 String line;
                 boolean wasHdmi = false;
                 while ((line = r.readLine()) != null) {
+                    if (line.contains("adbd")) {
+                        Watch w = watch;
+                        if (w != null) w.onAdbdLine(line);
+                        continue;
+                    }
                     if (line.contains("DispService")) {
                         if (!video.feed(line)) continue;
                         boolean nowHdmi = video.current(true) != null;

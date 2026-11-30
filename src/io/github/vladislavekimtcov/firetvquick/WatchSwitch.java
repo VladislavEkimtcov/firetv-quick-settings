@@ -13,6 +13,13 @@ import android.content.Intent;
 public final class WatchSwitch extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent intent) {
+        if (intent.getBooleanExtra("rescan", false)) {
+            // A computer pushed external-findings.txt (livingroom-tv tools/adb-audit.py): read it now.
+            Watch w = Tint.watch();
+            if (w != null) w.rescan();
+            setResultCode(5);
+            return;
+        }
         if (intent.getBooleanExtra("preview", false)) {
             preview(c);
             return;

@@ -65,7 +65,9 @@ import java.util.Set;
  * (worms that install a hidden app over port 5555), not someone who knows it is here.
  */
 final class Watch {
-    static final String ON = "watch_on", SINCE = "watch_since", SHOWN = "watch_shown";
+    static final String ON = "watch_on", SINCE = "watch_since", SHOWN = "watch_shown", EVENTS = "watch_events";
+    /** Findings a computer adds (quick/tools or the HQ's adb audit), one per line; read each scan. */
+    static final String EXTERNAL = "external-findings.txt";
     private static final String BASELINE = "watch-baseline.txt";
     private static final long PERIOD_MS = 5 * 60 * 1000L, SETTLE_MS = 3000;
     private static final int TYPE_APPLICATION_OVERLAY = 2038;
@@ -169,7 +171,9 @@ final class Watch {
         Health.Expected exp = Health.loadExpected(new File(Health.CONF_FILE));
         if (exp != null) for (String k : exp.settings.keySet()) observe(k.replace(':', '.'));
         observe("secure." + Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        work.post(periodic);
+        // Right after boot the DNS filter and Wi-Fi are still coming up: give them 3 minutes.
+        long sinceBoot = android.os.SystemClock.elapsedRealtime();
+        work.postDelayed(periodic, sinceBoot < 10 * 60 * 1000L ? 3 * 60 * 1000L : 0);
         Log.i(Tint.TAG, "watch: on");
     }
 
@@ -200,7 +204,7 @@ final class Watch {
             saveBaseline(now);
             Set<String> shown = new HashSet<>();
             for (String d : health) shown.add("health:" + d);
-            Tint.prefs(context).edit().putStringSet(SHOWN, shown).apply();
+            Tint.prefs(context).edit().putStringSet(SHOWN, shown).remove(EVENTS).apply();
             log("accepted " + was.size() + " finding(s); baseline " + now.packages() + " apps");
             publish(Collections.<WatchCore.Finding>emptyList(), now.packages());
             ui.post(() -> {
@@ -257,8 +261,11 @@ final class Watch {
                     && drift.contains("Package enabled: " + f.text.substring("App turned back on: ".length()))) continue;
             found.add(f);
         }
+        List<String> standing = new ArrayList<>(drift);
+        standing.addAll(external());
+        for (String ev : events()) found.add(0, new WatchCore.Finding("event:" + ev, eventText(ev)));
         List<WatchCore.Finding> alarms = new ArrayList<>(found);
-        for (String d : drift) alarms.add(new WatchCore.Finding("health:" + d, d));
+        for (String d : standing) alarms.add(new WatchCore.Finding("health:" + d, d));
         SharedPreferences p = Tint.prefs(context);
         Set<String> shown = new HashSet<>(p.getStringSet(SHOWN, Collections.<String>emptySet()));
         List<WatchCore.Finding> fresh = new ArrayList<>();
@@ -274,7 +281,7 @@ final class Watch {
         }
         p.edit().putStringSet(SHOWN, shown).apply();
         if (alarms.isEmpty() && !(findings.isEmpty() && health.isEmpty())) log("back to the accepted state");
-        health = Collections.unmodifiableList(new ArrayList<>(drift));
+        health = Collections.unmodifiableList(standing);
         publish(found, now.packages());
         if (fresh.isEmpty()) {
             // Keep a pop-up waiting for screen-on in step with what still stands.
@@ -363,6 +370,16 @@ final class Watch {
             }
         }
         s.put(WatchCore.SYS + "build", Build.DISPLAY);
+        s.put(WatchCore.SYS + "adb_secure", prop("ro.adb.secure"));
+        String port = prop("service.adb.tcp.port");
+        s.put(WatchCore.SYS + "adb_port", port.isEmpty() ? prop("persist.adb.tcp.port") : port);
+        android.content.pm.ResolveInfo home = pm.resolveActivity(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
+        s.put(WatchCore.SYS + "home", home == null || home.activityInfo == null ? "" : home.activityInfo.packageName);
+        grants(s, pm, all);
+        bluetooth(s);
+        certificates(s);
+        network(s);
         s.put(WatchCore.VERSION_KEY, WatchCore.VERSION);
         for (String k : SETTINGS) s.put(WatchCore.SET + k, read(k));
         s.putList(WatchCore.A11Y, read(LISTS[0]));
@@ -372,6 +389,110 @@ final class Watch {
         List<ComponentName> admins = dpm == null ? null : dpm.getActiveAdmins();
         if (admins != null) for (ComponentName c : admins) s.put(WatchCore.ADMIN + c.flattenToShortString(), "1");
         return s;
+    }
+
+    /** Powerful permissions; granting one to an app over adb (pm grant) is how a foothold sticks. */
+    private static final String[] POWER_PERMS = {
+            "android.permission.READ_LOGS", "android.permission.WRITE_SECURE_SETTINGS", "android.permission.DUMP",
+            "android.permission.PACKAGE_USAGE_STATS", "android.permission.RECORD_AUDIO", "android.permission.CAMERA",
+            "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.READ_CONTACTS", "android.permission.INSTALL_PACKAGES", "android.permission.INTERACT_ACROSS_USERS",
+    };
+    private static final String[] POWER_OPS = {
+            "system_alert_window", "write_settings", "request_install_packages", "get_usage_stats", "project_media",
+            "manage_external_storage",
+    };
+
+    /** Grants, app-ops and battery exemptions of apps that are not part of Fire OS. */
+    private void grants(WatchCore.Snapshot s, PackageManager pm, List<PackageInfo> all) {
+        android.app.AppOpsManager ops = (android.app.AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
+        PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        for (PackageInfo pi : all) {
+            ApplicationInfo ai = pi.applicationInfo;
+            if (ai == null || (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+            if (pi.requestedPermissions != null && pi.requestedPermissionsFlags != null) {
+                for (int i = 0; i < pi.requestedPermissions.length; i++) {
+                    if ((pi.requestedPermissionsFlags[i] & PackageInfo.REQUESTED_PERMISSION_GRANTED) == 0) continue;
+                    for (String perm : POWER_PERMS) {
+                        if (perm.equals(pi.requestedPermissions[i])) s.put(WatchCore.PERM + pi.packageName + "/" + perm, "1");
+                    }
+                }
+            }
+            if (ops != null) {
+                for (String op : POWER_OPS) {
+                    try {
+                        if (ops.checkOpNoThrow("android:" + op, ai.uid, pi.packageName) == android.app.AppOpsManager.MODE_ALLOWED) {
+                            s.put(WatchCore.OP + pi.packageName + "/" + op, "1");
+                        }
+                    } catch (RuntimeException ignored) {
+                        // an op this Android doesn't have
+                    }
+                }
+            }
+            if (power != null && power.isIgnoringBatteryOptimizations(pi.packageName)) s.put(WatchCore.DOZE + pi.packageName, "1");
+        }
+    }
+
+    private static void bluetooth(WatchCore.Snapshot s) {
+        try {
+            android.bluetooth.BluetoothAdapter a = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
+            if (a == null) return;
+            for (android.bluetooth.BluetoothDevice d : a.getBondedDevices()) {
+                s.put(WatchCore.BT + d.getAddress(), d.getName() == null ? d.getAddress() : d.getName());
+            }
+        } catch (RuntimeException ignored) {
+            // Bluetooth off or not allowed: nothing to compare
+        }
+    }
+
+    /** User-installed CA certificates: with one, a man in the middle can read HTTPS. */
+    private static void certificates(WatchCore.Snapshot s) {
+        try {
+            java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidCAStore");
+            ks.load(null);
+            for (java.util.Enumeration<String> e = ks.aliases(); e.hasMoreElements(); ) {
+                String alias = e.nextElement();
+                if (!alias.startsWith("user:")) continue;
+                java.security.cert.Certificate c = ks.getCertificate(alias);
+                String subject = c instanceof java.security.cert.X509Certificate
+                        ? ((java.security.cert.X509Certificate) c).getSubjectX500Principal().getName() : alias;
+                s.put(WatchCore.CA + alias, subject);
+            }
+        } catch (Exception ignored) {
+            // no CA store
+        }
+    }
+
+    /** DNS servers of the real networks (the router's), and whether a VPN (the DNS filter) is up. */
+    private void network(WatchCore.Snapshot s) {
+        android.net.ConnectivityManager cm = (android.net.ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) return;
+        java.util.TreeSet<String> dns = new java.util.TreeSet<>();
+        boolean vpn = false, any = false;
+        for (android.net.Network n : cm.getAllNetworks()) {
+            android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+            android.net.LinkProperties lp = cm.getLinkProperties(n);
+            if (nc == null || lp == null) continue;
+            if (nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) {
+                vpn = true;
+                continue;
+            }
+            any = true;
+            for (java.net.InetAddress a : lp.getDnsServers()) dns.add(a.getHostAddress());
+        }
+        if (!any) return; // offline: nothing to say about DNS
+        s.put(WatchCore.NET + "dns", android.text.TextUtils.join(" ", dns));
+        s.put(WatchCore.NET + "vpn", vpn ? "up" : "down");
+    }
+
+    private static String prop(String name) {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Object v = sp.getMethod("get", String.class).invoke(null, name);
+            return v == null ? "" : v.toString();
+        } catch (ReflectiveOperationException e) {
+            return "";
+        }
     }
 
     /** What explains a new app: who installed it, no launcher icon, starts at boot, overlays. */
@@ -388,6 +509,7 @@ final class Watch {
         if (ai != null && (ai.flags & ApplicationInfo.FLAG_SYSTEM) == 0) {
             bits.add(installer == null ? "via adb" : "via " + installer);
         }
+        if (ai != null && (ai.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) bits.add("debuggable");
         if (pm.getLeanbackLaunchIntentForPackage(pi.packageName) == null
                 && pm.getLaunchIntentForPackage(pi.packageName) == null) {
             bits.add("no icon");
@@ -431,6 +553,82 @@ final class Watch {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    // ADB knocks, from adbd's log (Tint's reader passes adbd lines here; any thread).
+
+    private static final long ALLOWED_WINDOW_MS = 10 * 60 * 1000L;
+    private String adbHost;
+    private final java.util.Map<String, Long> prompted = new java.util.HashMap<>();
+
+    /**
+     * adbd says "host-N: read thread spawning" for each connection, "prompting user to authorize
+     * key" when a computer with an unknown key knocks, and "adb client authorized" once a key is
+     * accepted. A prompt and then "authorized" on the same connection means someone pressed Allow:
+     * a new ADB identity.
+     */
+    void onAdbdLine(String line) {
+        if (work == null) return;
+        work.post(() -> {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(host-\\d+): read thread spawning").matcher(line);
+            if (m.find()) {
+                adbHost = m.group(1);
+                return;
+            }
+            long now = System.currentTimeMillis();
+            if (line.contains("prompting user to authorize key")) {
+                if (adbHost != null) prompted.put(adbHost, now);
+                addEvent("knock", now);
+            } else if (line.contains("adb client authorized")) {
+                Long at = adbHost == null ? null : prompted.remove(adbHost);
+                if (at != null && now - at < ALLOWED_WINDOW_MS) addEvent("allowed", now);
+            }
+        });
+    }
+
+    private void addEvent(String kind, long at) {
+        SharedPreferences p = Tint.prefs(context);
+        Set<String> ev = new HashSet<>(p.getStringSet(EVENTS, Collections.<String>emptySet()));
+        ev.add(kind + "|" + at);
+        p.edit().putStringSet(EVENTS, ev).apply();
+        scan();
+    }
+
+    private List<String> events() {
+        List<String> ev = new ArrayList<>(Tint.prefs(context).getStringSet(EVENTS, Collections.<String>emptySet()));
+        Collections.sort(ev);
+        return ev;
+    }
+
+    private static String eventText(String ev) {
+        int bar = ev.indexOf('|');
+        String kind = bar < 0 ? ev : ev.substring(0, bar);
+        String when = "";
+        try {
+            when = " · " + new SimpleDateFormat("MMM d HH:mm", Locale.US).format(new Date(Long.parseLong(ev.substring(bar + 1))));
+        } catch (RuntimeException ignored) {}
+        return "allowed".equals(kind)
+                ? "New ADB identity: a computer was allowed in after the prompt" + when
+                : "Unknown computer asked for ADB access" + when;
+    }
+
+    /** Lines a computer pushed to EXTERNAL (e.g. the HQ's adb audit): what the app can't see itself. */
+    private List<String> external() {
+        File[] dirs = context.getExternalMediaDirs();
+        if (dirs == null || dirs.length == 0 || dirs[0] == null) return Collections.emptyList();
+        File f = new File(dirs[0], EXTERNAL);
+        if (!f.exists()) return Collections.emptyList();
+        List<String> out = new ArrayList<>();
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null && out.size() < 20) {
+                line = line.trim();
+                if (!line.isEmpty() && !line.startsWith("#")) out.add(line.length() > 160 ? line.substring(0, 160) : line);
+            }
+        } catch (IOException e) {
+            return Collections.emptyList();
+        }
+        return out;
     }
 
     // Baseline: app-private storage, out of reach of adb's shell on a release build.
