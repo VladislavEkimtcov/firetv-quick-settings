@@ -67,7 +67,7 @@ import java.util.Set;
 final class Watch {
     static final String ON = "watch_on", SINCE = "watch_since", SHOWN = "watch_shown", EVENTS = "watch_events";
     /** Findings a computer adds (quick/tools or the HQ's adb audit), one per line; read each scan. */
-    static final String EXTERNAL = "external-findings.txt";
+    static final String EXTERNAL = "external-findings.txt", EXTERNAL_ACCEPT = "external-accept.txt";
     private static final String BASELINE = "watch-baseline.txt";
     private static final long PERIOD_MS = 5 * 60 * 1000L, SETTLE_MS = 3000;
     private static final int TYPE_APPLICATION_OVERLAY = 2038;
@@ -205,6 +205,7 @@ final class Watch {
             Set<String> shown = new HashSet<>();
             for (String d : health) shown.add("health:" + d);
             Tint.prefs(context).edit().putStringSet(SHOWN, shown).remove(EVENTS).apply();
+            acceptExternal();
             log("accepted " + was.size() + " finding(s); baseline " + now.packages() + " apps");
             publish(Collections.<WatchCore.Finding>emptyList(), now.packages());
             ui.post(() -> {
@@ -262,7 +263,8 @@ final class Watch {
             found.add(f);
         }
         List<String> standing = new ArrayList<>(drift);
-        standing.addAll(external());
+        // A computer's findings (the AirPlay Fixer's ADB audit) can be accepted here too.
+        for (String x : external()) found.add(new WatchCore.Finding("ext:" + x, x));
         for (String ev : events()) found.add(0, new WatchCore.Finding("event:" + ev, eventText(ev)));
         List<WatchCore.Finding> alarms = new ArrayList<>(found);
         for (String d : standing) alarms.add(new WatchCore.Finding("health:" + d, d));
@@ -612,7 +614,30 @@ final class Watch {
                 : "Unknown computer asked for ADB access" + when;
     }
 
-    /** Lines a computer pushed to EXTERNAL (e.g. the HQ's adb audit): what the app can't see itself. */
+    /**
+     * Accepting covers a computer's findings too: empties EXTERNAL and leaves EXTERNAL_ACCEPT,
+     * which the ADB audit takes as "accept the current state" on its next run. Nothing happens
+     * when no audit ever wrote here, so neither side needs the other.
+     */
+    private void acceptExternal() {
+        File[] dirs = context.getExternalMediaDirs();
+        if (dirs == null || dirs.length == 0 || dirs[0] == null) return;
+        File f = new File(dirs[0], EXTERNAL);
+        if (!f.exists()) return;
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(new File(dirs[0], EXTERNAL_ACCEPT)), StandardCharsets.UTF_8)) {
+            w.write(System.currentTimeMillis() + "\n");
+        } catch (IOException e) {
+            Log.w(Tint.TAG, "watch: audit accept not written", e);
+            return;
+        }
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(f), StandardCharsets.UTF_8)) {
+            w.write("# Accepted on the TV; the ADB audit records it on its next run.\n");
+        } catch (IOException e) {
+            Log.w(Tint.TAG, "watch: audit findings not cleared", e);
+        }
+    }
+
+    /** Lines a computer pushed to EXTERNAL (the AirPlay Fixer's ADB audit): what the app can't see itself. */
     private List<String> external() {
         File[] dirs = context.getExternalMediaDirs();
         if (dirs == null || dirs.length == 0 || dirs[0] == null) return Collections.emptyList();
