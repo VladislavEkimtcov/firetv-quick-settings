@@ -24,6 +24,9 @@ import java.util.TimeZone;
  *   Level 9:  Warm, Blue -12, Red +12
  *   Level 10: Warm, Blue -15, Red +15 (Deepest candlelight f.lux)
  *
+ * Apps (our own, on the graphics plane the hardware above can't reach) warm themselves: every call
+ * that applies a level also publishes it as {@link Warm#KEY} for them to follow (see Warm.java).
+ *
  * Fast-ramp on sunset:
  *   When auto is on, transitioning into or out of night mode ramps smoothly across
  *   intermediate steps within 30 seconds.
@@ -54,11 +57,19 @@ public final class Warmth {
 
     /** Applies the current target warmth to TV hardware. */
     public static void tick(Context c) {
+        publish(c);
         int target = targetLevel(c);
         if (target != lastApplied) {
             if (applyHardware(target)) {
                 lastApplied = target;
             }
+        }
+    }
+
+    /** Publishes the current level (fractional mid-ramp) for apps that warm themselves. */
+    private static void publish(Context c) {
+        if (!Warm.publish(c, Warm.fromLevel(effectiveLevel(c), STEPS))) {
+            Log.w(TAG, "publish: cannot write " + Warm.KEY + " (WRITE_SECURE_SETTINGS missing?)");
         }
     }
 
@@ -106,6 +117,7 @@ public final class Warmth {
 
     /** Re-evaluates and applies warmth (immediate if specified, otherwise steps). */
     public static void apply(Context c, boolean immediate) {
+        publish(c);
         int target = targetLevel(c);
         if (immediate || target != lastApplied) {
             if (applyHardware(target)) {
@@ -116,6 +128,7 @@ public final class Warmth {
 
     /** Immediately applies the current target to hardware. */
     public static void applyImmediate(Context c) {
+        publish(c);
         int target = targetLevel(c);
         if (applyHardware(target)) {
             lastApplied = target;
@@ -132,24 +145,30 @@ public final class Warmth {
     /** Restores TV hardware picture settings to default Standard / zero gains. */
     public static void restore(Context c) {
         Log.i(TAG, "Restoring hardware picture warmth to default");
+        Warm.publish(c, 0);
         applyHardware(0);
         lastApplied = 0;
     }
 
-    /** Calculates the target level (0 to STEPS) for the current time. */
+    /** Calculates the target level (0 to STEPS) for the current time, for the hardware's whole steps. */
     public static int targetLevel(Context c) {
+        return Math.round(effectiveLevel(c));
+    }
+
+    /** The target level (0 to STEPS) without rounding, so apps ramp smoothly through the sunset. */
+    static float effectiveLevel(Context c) {
         SharedPreferences p = Tint.prefs(c);
         int saved = p.getInt(Tint.WARMTH, STEPS / 2);
         long now = System.currentTimeMillis();
         int mode = getMode(p, now);
         if (mode == MODE_ALWAYS_ON) return saved;
-        if (mode == MODE_PAUSED) return 0;
+        if (mode == MODE_PAUSED) return 0f;
 
         // MODE_AFTER_SUNSET
         TimeZone tz = TimeZone.getDefault();
         double[] at = Sun.place(tz);
         float n = Sun.night(now, tz, at[0], at[1]);
-        return Math.round(saved * n);
+        return saved * n;
     }
 
     /**

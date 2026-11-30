@@ -24,7 +24,7 @@ On stock Fire OS, pressing the remote's settings (cog) button opens an overlay m
 | **AirPlay** | — | Status glance (Ready / In use / Needs restart) & memory release |
 | **Picture Off** | — | Screen turns black at minimum backlight; audio continues playing; any key restores |
 | **Network** | — | Status glance (Wi-Fi band, signal strength, DNS filter state) |
-| **Warmth (Night Mode)** | Adjust tint intensity in 10% steps | Toggle: Always on, After sunset, or Off until next sunset |
+| **Warmth (Night Mode)** | Adjust tint intensity in 10% steps | Toggle: Always on, After sunset, or Off until next sunset. HDMI and video get it from the TV's picture hardware; apps that opt in warm themselves (see below) |
 | **Sleep Timer** | Set timer in 15-minute steps (up to 4 hours) | Force-standby via Device Administrator when expired |
 | **HDMI Signal Info** | — | Bottom footer displays real-time signal format (e.g. `1080p60 · SDR · HDMI` or `4K60`) |
 
@@ -70,3 +70,11 @@ Unregisters device administration, restores Amazon's native quick settings lock,
 ## Credits & dumbtv Inspiration
 
 Originally developed and prototyped as pull request [#217](https://github.com/humblemuzzu/dumbtv/pull/217) for [dumbtv](https://github.com/humblemuzzu/dumbtv) by [humblemuzzu](https://github.com/humblemuzzu). While `dumbtv` is designed to be a minimal launcher and debloating framework without background daemons, **Fire TV Quick Settings** is maintained as an independent project so all Fire TV users can customize their remote's settings button.
+
+## Warmth in apps
+
+The TV's picture hardware only reaches HDMI and video, not an app's own screen. So the panel also publishes
+the current warmth (0 to 1000, after-sunset ramp included) as the secure setting `dumbtv_warmth`
+(`Settings.Global`, needs `WRITE_SECURE_SETTINGS`, which `install.sh` grants). An app that wants night warmth
+copies `Warm.java` and calls `Warm.follow(rootView)` once; it multiplies its own colors on the GPU, so blacks
+stay black, and does nothing at all while the key is 0 or missing. `Undo` writes 0.
