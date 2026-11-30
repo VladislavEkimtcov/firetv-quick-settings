@@ -36,6 +36,9 @@
     <string name="health_ok">All as set</string>
     <string name="health_no_conf">No expected.conf file</string>
 
+    <string name="watch_alert">Security watch</string>
+    <string name="watch_more">+%1$d more</string>
+    <string name="watch_review">Cog › TV health to review</string>
     <string name="watch_ok">All as set · %1$d apps watched since %2$s</string>
     <string name="watch_accept">OK: accept all of these as normal</string>
     <string name="watch_accepted">Accepted · %1$d apps</string>

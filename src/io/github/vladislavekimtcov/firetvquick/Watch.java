@@ -54,8 +54,9 @@ import java.util.Set;
  * - the TV health check ({@link Health}, expected.conf: debloated apps back on, settings reset);
  * - accessibility services, notification readers, keyboards and device admins added;
  * - proxy, private DNS, always-on VPN, install-verifier and wireless-debugging settings.
- * It rescans when a package changes, when a watched setting changes, and every 30 minutes. A new
- * finding shows a banner over whatever is on screen (or at the next screen-on) and is written to
+ * It rescans when a package changes, when a watched setting changes, and every 5 minutes (it
+ * lives in memory anyway; a scan costs about 0.35 s of CPU). A new finding pops up a card in the
+ * panel's style over whatever is on screen (or at the next screen-on) and is written to
  * /sdcard/Android/media/io.github.vladislavekimtcov.firetvquick/watch.log. The cog panel's
  * TV health row lists the findings and the health issues; pressing OK past the last one accepts
  * the findings (health issues stay until the TV matches expected.conf again).
@@ -66,7 +67,7 @@ import java.util.Set;
 final class Watch {
     static final String ON = "watch_on", SINCE = "watch_since", SHOWN = "watch_shown";
     private static final String BASELINE = "watch-baseline.txt";
-    private static final long PERIOD_MS = 30 * 60 * 1000L, SETTLE_MS = 3000, BANNER_MS = 20000;
+    private static final long PERIOD_MS = 5 * 60 * 1000L, SETTLE_MS = 3000;
     private static final int TYPE_APPLICATION_OVERLAY = 2038;
 
     /** Watched settings: "namespace.name". */
@@ -91,7 +92,7 @@ final class Watch {
     private final Handler ui;
     private HandlerThread thread;
     private Handler work;
-    private View banner;
+    private final Alert alert;
     private boolean pendingBanner;
     private final Runnable scan = this::scan;
     private final Runnable periodic = new Runnable() {
@@ -118,6 +119,7 @@ final class Watch {
     Watch(Context context, Handler ui) {
         this.context = context;
         this.ui = ui;
+        this.alert = new Alert(context, ui);
     }
 
     static boolean enabled(Context c) {
@@ -201,7 +203,10 @@ final class Watch {
             Tint.prefs(context).edit().putStringSet(SHOWN, shown).apply();
             log("accepted " + was.size() + " finding(s); baseline " + now.packages() + " apps");
             publish(Collections.<WatchCore.Finding>emptyList(), now.packages());
-            ui.post(this::hideBanner);
+            ui.post(() -> {
+                popItems = null;
+                hideBanner();
+            });
         });
     }
 
@@ -223,6 +228,13 @@ final class Watch {
     }
 
     private void scan() {
+        long t0 = android.os.SystemClock.currentThreadTimeMillis();
+        scanOnce();
+        Log.i(Tint.TAG, "watch: scan " + packages + " apps, " + (findings.size() + health.size())
+                + " standing, " + (android.os.SystemClock.currentThreadTimeMillis() - t0) + " ms CPU");
+    }
+
+    private void scanOnce() {
         WatchCore.Snapshot now = snapshot();
         WatchCore.Snapshot base = loadBaseline();
         if (base == null) {
@@ -264,10 +276,25 @@ final class Watch {
         if (alarms.isEmpty() && !(findings.isEmpty() && health.isEmpty())) log("back to the accepted state");
         health = Collections.unmodifiableList(new ArrayList<>(drift));
         publish(found, now.packages());
-        if (!fresh.isEmpty()) {
-            final String text = bannerText(fresh, alarms.size());
+        if (fresh.isEmpty()) {
+            // Keep a pop-up waiting for screen-on in step with what still stands.
+            final List<String> items = popItems(fresh, alarms);
+            final int total = alarms.size();
             ui.post(() -> {
-                bannerText = text;
+                if (total == 0) {
+                    popItems = null;
+                    hideBanner();
+                } else if (pendingBanner) {
+                    popItems = items;
+                    popTotal = total;
+                }
+            });
+        } else {
+            final List<String> items = popItems(fresh, alarms);
+            final int total = alarms.size();
+            ui.post(() -> {
+                popItems = items;
+                popTotal = total;
                 showBanner();
             });
         }
@@ -455,64 +482,32 @@ final class Watch {
         }
     }
 
-    // Banner: a non-focusable overlay at the top; it never takes a key from what is playing.
+    // Pop-up ({@link Alert}): waits for the screen when it is off.
 
-    private String bannerText;
+    private List<String> popItems;
+    private int popTotal;
 
-    private static String bannerText(List<WatchCore.Finding> fresh, int total) {
-        String first = fresh.get(0).text;
-        int more = total - 1;
-        return "Security watch: " + first + (more > 0 ? "  (+" + more + " more)" : "") + "\nCog › TV health for details";
+    /** Fresh findings first, then the rest still standing. */
+    private static List<String> popItems(List<WatchCore.Finding> fresh, List<WatchCore.Finding> all) {
+        List<String> out = new ArrayList<>();
+        for (WatchCore.Finding f : fresh) out.add(f.text);
+        for (WatchCore.Finding f : all) if (!fresh.contains(f)) out.add(f.text);
+        return out;
     }
 
     private void showBanner() {
-        if (bannerText == null) return;
+        if (popItems == null) return;
         PowerManager pmgr = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         if (pmgr != null && !pmgr.isInteractive()) {
             pendingBanner = true;
             return;
         }
         pendingBanner = false;
-        hideBanner();
-        float dp = context.getResources().getDisplayMetrics().density;
-        TextView t = new TextView(context);
-        t.setText(bannerText);
-        t.setTextColor(0xFFFFFFFF);
-        t.setTextSize(16);
-        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        t.setLineSpacing(0, 1.15f);
-        int pad = (int) (16 * dp);
-        t.setPadding(pad + pad / 2, pad, pad + pad / 2, pad);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xF2B3261E);
-        bg.setCornerRadius(18 * dp);
-        t.setBackground(bg);
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-                Build.VERSION.SDK_INT >= 26 ? TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT);
-        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.y = (int) (36 * dp);
-        lp.setTitle("quick security watch");
-        try {
-            ((WindowManager) context.getSystemService(Context.WINDOW_SERVICE)).addView(t, lp);
-            banner = t;
-            ui.postDelayed(hide, BANNER_MS);
-        } catch (RuntimeException e) {
-            Log.w(Tint.TAG, "watch: banner not shown", e);
-        }
+        alert.show(popItems, popTotal);
     }
 
-    private final Runnable hide = this::hideBanner;
-
     private void hideBanner() {
-        ui.removeCallbacks(hide);
-        if (banner == null) return;
-        try {
-            ((WindowManager) context.getSystemService(Context.WINDOW_SERVICE)).removeView(banner);
-        } catch (RuntimeException ignored) {}
-        banner = null;
+        pendingBanner = false;
+        alert.hide();
     }
 }

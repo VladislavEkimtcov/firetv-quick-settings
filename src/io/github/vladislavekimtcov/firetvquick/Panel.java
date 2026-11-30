@@ -62,12 +62,12 @@ import java.util.TimeZone;
  */
 public final class Panel {
     static final String ACCENT = "accent";
-    private static final int DEFAULT_ACCENT = 0xFF3D8BFF;
-    private static final int TEXT = 0xFFF2F2F3, MUTED = 0x99FFFFFF, IDLE = 0x14FFFFFF;
-    private static final int SURFACE = 0xFF1C1D21;
-    private static final Typeface LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
-    private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-    private static final int WIDTH_DP = 330;
+    static final int DEFAULT_ACCENT = 0xFF3D8BFF;
+    static final int TEXT = 0xFFF2F2F3, MUTED = 0x99FFFFFF, IDLE = 0x14FFFFFF;
+    static final int SURFACE = 0xFF1C1D21;
+    static final Typeface LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
+    static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    static final int WIDTH_DP = 330;
     private static final long TICK_MS = 15000;
     private static final int BRIGHTNESS_STEP = 5, BRIGHTNESS_MIN = 5;
     private static final long HEALTH_CACHE_TTL_MS = 60 * 1000L;
@@ -1125,18 +1125,18 @@ public final class Panel {
         return v;
     }
 
-    private static GradientDrawable round(int color, float radius) {
+    static GradientDrawable round(int color, float radius) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
         d.setCornerRadius(radius);
         return d;
     }
 
-    private static int ink(int color) {
+    static int ink(int color) {
         return Color.luminance(color) > 0.5f ? 0xFF000000 : 0xFFFFFFFF;
     }
 
-    private static int blend(int a, int b, float t) {
+    static int blend(int a, int b, float t) {
         return Color.rgb(Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * t),
                 Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * t),
                 Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t));
