@@ -73,6 +73,7 @@ public final class Tint extends Service {
     private Panel panel;
     private View pictureOffView;
     private Backlight backlight;
+    private Watch watch;
     private Process logcat;
     private Thread reader;
     private BluetoothA2dp a2dp;
@@ -141,6 +142,26 @@ public final class Tint extends Service {
             return;
         }
         Compat.startForeground(c, new Intent(c, Tint.class));
+    }
+
+    /** The security watch of the running service, or null. */
+    static Watch watch() {
+        Tint t = running;
+        return t == null ? null : t.watch;
+    }
+
+    /** From {@link WatchSwitch}: starts or stops the watch to match its pref. */
+    static void watchChanged(Context c) {
+        Tint t = running;
+        if (t == null) {
+            refresh(c);
+            return;
+        }
+        t.ui.post(() -> {
+            if (t.watch != null) t.watch.stop();
+            t.watch = new Watch(t, t.ui);
+            t.watch.start();
+        });
     }
 
     static SharedPreferences prefs(Context c) {
@@ -278,6 +299,8 @@ public final class Tint extends Service {
         PqBridge.bind(this);
         startReader();
         ui.post(tick);
+        watch = new Watch(this, ui);
+        watch.start();
     }
 
     @Override
@@ -320,6 +343,7 @@ public final class Tint extends Service {
             a2dp = null;
         }
         stopReader();
+        if (watch != null) watch.stop();
         backlight.stop();
         PqBridge.unbind(this);
         if (running == this) running = null;

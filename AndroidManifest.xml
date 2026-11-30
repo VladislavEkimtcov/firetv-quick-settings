@@ -87,5 +87,11 @@
             android:name=".Undo"
             android:exported="true"
             android:permission="android.permission.DUMP" />
+
+        <!-- Security watch on/off, from install.sh (watch / no-watch options); adb shell holds DUMP. -->
+        <receiver
+            android:name=".WatchSwitch"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
     </application>
 </manifest>

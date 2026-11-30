@@ -134,9 +134,8 @@ public final class Panel {
         }
     };
 
-    // Health check
+    // Health check (without the watch; with it, Watch holds the lists)
     private List<String> healthIssues = new ArrayList<>();
-    private int healthDetailIndex = 0;
 
     // Idle pause (Chromecast auto-switch)
     private int idlePauseMode = 0; // 0: active ("after 4 min"), 1: paused until morning, 2: off
@@ -401,6 +400,7 @@ public final class Panel {
         cleanShield();
         ui.removeCallbacks(tick);
         noiseSampler.stop();
+        Watch.setListener(null);
         slide(false);
     }
 
@@ -527,7 +527,7 @@ public final class Panel {
 
     private void updateRowsVisibility() {
         if (health != null) {
-            health.setVisibility(new File(Health.CONF_FILE).exists() ? View.VISIBLE : View.GONE);
+            health.setVisibility(new File(Health.CONF_FILE).exists() || Watch.enabled(context) ? View.VISIBLE : View.GONE);
         }
         if (idlePause != null) {
             idlePause.setVisibility(fromHome && idleMinutes > 0 ? View.VISIBLE : View.GONE);
@@ -890,9 +890,23 @@ public final class Panel {
         ui.postDelayed(this::showNetwork, 1000);
     }
 
-    // 6. TV Health
+    // 6. TV Health: expected.conf drift, plus the security watch's findings when it is on.
+    /** Which item the row shows; == items.size() is the "accept" step (watch findings only). */
+    private int healthIndex;
+    private boolean watchAccepted;
+
     private void refreshHealth() {
         if (health == null) return;
+        healthIndex = 0;
+        watchAccepted = false;
+        if (Watch.enabled(context)) {
+            // The watch runs the health check with each scan, in the service.
+            Watch.setListener(this::showHealth);
+            Watch w = Tint.watch();
+            if (w != null) w.rescan();
+            showHealth();
+            return;
+        }
         List<String> cached = cachedHealthIssues;
         if (cached != null) {
             healthIssues = cached;
@@ -901,83 +915,67 @@ public final class Panel {
         long now = SystemClock.uptimeMillis();
         if (cached != null && (now - lastHealthCheck < HEALTH_CACHE_TTL_MS)) return;
         new Thread(() -> {
-            File conf = new File(Health.CONF_FILE);
-            if (!conf.exists()) {
-                updateHealthIssues(Collections.singletonList(context.getString(R.string.health_no_conf)));
-                return;
-            }
-            Health.Expected exp = Health.loadExpected(conf);
-            if (exp == null) {
-                updateHealthIssues(Collections.singletonList("Could not parse expected.conf"));
-                return;
-            }
-            Health.Actual act = new Health.Actual();
-            act.build = Build.DISPLAY != null ? Build.DISPLAY : Build.ID;
-            act.accessibility = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-
-            PackageManager pm = context.getPackageManager();
-            for (String pkg : exp.disabledPackages) {
-                try {
-                    ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
-                    if (info.enabled) act.enabledPackages.add(pkg);
-                    else act.disabledPackages.add(pkg);
-                } catch (PackageManager.NameNotFoundException e) {
-                    act.disabledPackages.add(pkg);
-                }
-            }
-
-            for (String key : exp.settings.keySet()) {
-                String val = readSetting(key);
-                if (val != null) act.settings.put(key, val);
-            }
-
-            List<String> issues = Health.check(exp, act);
-            updateHealthIssues(issues);
+            List<String> issues = Watch.healthIssues(context);
+            cachedHealthIssues = issues;
+            lastHealthCheck = SystemClock.uptimeMillis();
+            ui.post(() -> {
+                healthIssues = issues;
+                showHealth();
+            });
         }, "health-refresh").start();
     }
 
-    private void updateHealthIssues(List<String> issues) {
-        cachedHealthIssues = issues;
-        lastHealthCheck = SystemClock.uptimeMillis();
-        ui.post(() -> {
-            healthIssues = issues;
-            showHealth();
-        });
-    }
-
-    private String readSetting(String key) {
-        String ns = "secure";
-        String name = key;
-        int sep = key.indexOf(':') >= 0 ? key.indexOf(':') : key.indexOf('.');
-        if (sep > 0) {
-            ns = key.substring(0, sep).toLowerCase();
-            name = key.substring(sep + 1);
-        }
-        switch (ns) {
-            case "global": return Settings.Global.getString(context.getContentResolver(), name);
-            case "system": return Settings.System.getString(context.getContentResolver(), name);
-            case "secure":
-            default: return Settings.Secure.getString(context.getContentResolver(), name);
-        }
+    private List<String> healthItems() {
+        if (!Watch.enabled(context)) return healthIssues;
+        List<String> items = new ArrayList<>();
+        for (WatchCore.Finding f : Watch.findings()) items.add(f.text);
+        items.addAll(Watch.health());
+        return items;
     }
 
     private void showHealth() {
         if (health == null) return;
-        if (healthIssues.isEmpty()) {
-            health.value.setText("OK");
-            health.sub.setText(R.string.health_ok);
+        List<String> items = healthItems();
+        boolean watching = Watch.enabled(context);
+        int apps = Watch.packageCount();
+        if (items.isEmpty()) {
+            health.value.setText(watching && apps == 0 ? "…" : "OK");
+            if (!watching) {
+                health.sub.setText(R.string.health_ok);
+            } else if (watchAccepted) {
+                health.sub.setText(context.getString(R.string.watch_accepted, apps));
+            } else {
+                long since = Tint.prefs(context).getLong(Watch.SINCE, 0);
+                String day = since > 0 ? new SimpleDateFormat("MMM d", Locale.getDefault()).format(new Date(since)) : "…";
+                health.sub.setText(context.getString(R.string.watch_ok, apps, day));
+            }
+            return;
+        }
+        health.value.setText(items.size() == 1 ? "!" : "! " + items.size());
+        boolean canAccept = watching && !Watch.findings().isEmpty();
+        if (healthIndex >= items.size() && canAccept) {
+            healthIndex = items.size();
+            health.sub.setText(R.string.watch_accept);
         } else {
-            health.value.setText("!");
-            int idx = healthDetailIndex % healthIssues.size();
-            health.sub.setText(healthIssues.get(idx));
+            healthIndex %= items.size();
+            health.sub.setText(items.size() == 1 ? items.get(0) : (healthIndex + 1) + "/" + items.size() + "  " + items.get(healthIndex));
         }
     }
 
     private void cycleHealthDetails() {
-        if (!healthIssues.isEmpty()) {
-            healthDetailIndex = (healthDetailIndex + 1) % healthIssues.size();
-            showHealth();
+        List<String> items = healthItems();
+        if (items.isEmpty()) return;
+        boolean canAccept = Watch.enabled(context) && !Watch.findings().isEmpty();
+        if (canAccept && healthIndex >= items.size()) {
+            Watch w = Tint.watch();
+            if (w != null) w.accept();
+            healthIndex = 0;
+            watchAccepted = true;
+            return;
         }
+        healthIndex++;
+        if (!canAccept) healthIndex %= items.size();
+        showHealth();
     }
 
     // 7. Idle Pause (Home only)

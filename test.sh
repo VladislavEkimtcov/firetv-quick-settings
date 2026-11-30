@@ -13,7 +13,7 @@ if [[ -z $SDK ]]; then
 fi
 JAR=$SDK/platforms/android-25/android.jar
 
-javac -cp "$JAR:src" -d "$WORK" src/io/github/vladislavekimtcov/firetvquick/{AirPlay,Health,LogLines,Sun,Video,Compat}.java tests/*.java
+javac -cp "$JAR:src" -d "$WORK" src/io/github/vladislavekimtcov/firetvquick/{AirPlay,Health,LogLines,Sun,Video,Compat,WatchCore}.java tests/*.java
 
 echo "Running unit tests..."
 java -cp "$JAR:$WORK" io.github.vladislavekimtcov.firetvquick.AirPlayTest
@@ -21,4 +21,5 @@ java -cp "$JAR:$WORK" io.github.vladislavekimtcov.firetvquick.HealthTest
 java -cp "$JAR:$WORK" io.github.vladislavekimtcov.firetvquick.LogLinesTest
 java -cp "$JAR:$WORK" io.github.vladislavekimtcov.firetvquick.SunTest
 java -cp "$JAR:$WORK" io.github.vladislavekimtcov.firetvquick.VideoTest
+java -cp "$JAR:$WORK" io.github.vladislavekimtcov.firetvquick.WatchTest
 echo "All quick settings unit tests passed!"

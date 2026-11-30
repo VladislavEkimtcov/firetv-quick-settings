@@ -10,6 +10,7 @@
 #   ./install.sh                      # build, install, grant
 #   ./install.sh --tv <ip>:5555       # specify target device
 #   ./install.sh --mic                # enable microphone noise meter
+#   ./install.sh --watch              # turn on the security watch (opt-in; --no-watch turns it off)
 #   ./install.sh --undo               # unregister device admin, restore lock, uninstall
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -20,6 +21,7 @@ ADB=${ADB:-adb}
 TV=""
 ACTION="install"
 ENABLE_MIC=0
+WATCH=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -29,6 +31,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --mic)
       ENABLE_MIC=1
+      shift
+      ;;
+    --watch)
+      WATCH=true
+      shift
+      ;;
+    --no-watch)
+      WATCH=false
       shift
       ;;
     --undo)
@@ -41,7 +51,7 @@ while [[ $# -gt 0 ]]; do
         shift
       else
         echo "Unknown option: $1" >&2
-        echo "Usage: $0 [--tv <tv-ip>:5555] [--mic] [--undo]" >&2
+        echo "Usage: $0 [--tv <tv-ip>:5555] [--mic] [--watch|--no-watch] [--undo]" >&2
         exit 2
       fi
       ;;
@@ -105,6 +115,12 @@ fi
 # Restart service to take on new permissions
 sh_ am force-stop "$PKG"
 sh_ am broadcast -n "$PKG/.Boot" >/dev/null 2>&1
+
+if [[ -n $WATCH ]]; then
+  sh_ am broadcast -n "$PKG/.WatchSwitch" --ez on "$WATCH" >/dev/null 2>&1
+  [[ $WATCH == true ]] && echo "Security watch on: log at /sdcard/Android/media/$PKG/watch.log" ||
+    echo "Security watch off."
+fi
 
 echo "Success: Fire TV Quick Settings installed on $TV."
 echo "Press the settings (cog) button on the Fire TV remote to open."

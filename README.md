@@ -25,6 +25,7 @@ On stock Fire OS, pressing the remote's settings (cog) button opens an overlay m
 | **Picture Off** | — | Screen turns black at minimum backlight; audio continues playing; any key restores |
 | **Network** | — | Status glance (Wi-Fi band, signal strength, DNS filter state) |
 | **Warmth (Night Mode)** | Adjust tint intensity in 10% steps | Toggle: Always on, After sunset, or Off until next sunset. HDMI and video get it from the TV's picture hardware; apps that opt in warm themselves (see below) |
+| **TV Health** (with `expected.conf` or `--watch`) | — | Steps through issues; with the watch on, one press past the last accepts its findings as normal |
 | **Sleep Timer** | Set timer in 15-minute steps (up to 4 hours) | Force-standby via Device Administrator when expired |
 | **HDMI Signal Info** | — | Bottom footer displays real-time signal format (e.g. `1080p60 · SDR · HDMI` or `4K60`) |
 
@@ -50,6 +51,22 @@ The script builds the APK, installs it, and grants the required elevated permiss
 - `pm grant READ_LOGS`: reads HDMI mode changes and event lifecycle.
 - `pm grant WRITE_SECURE_SETTINGS`: toggles `quick_settings_lock` to cleanly intercept the cog button.
 - `dpm set-active-admin`: registers device administrator to enable sleep timer standby (`lockNow()`).
+
+### Security watch (opt-in)
+
+For a TV that keeps network ADB open. `./install.sh --tv <tv-ip>:5555 --watch` turns it on, `--no-watch` turns it off and forgets the baseline. Off by default, and its row stays hidden until it's on.
+
+The watch is part of the **TV health** row: one list, one alert. A vendor's tracker counts as spyware too, so Amazon turning its apps back on, updating them, or updating Fire OS is reported the same way as an intruder's install.
+
+When you turn it on, it records the TV's current state as the accepted baseline (kept in the app's private storage, which `adb shell` can't write). After that it compares the TV with the baseline whenever a package is installed, removed or replaced, whenever a watched setting changes, and every 30 minutes:
+- apps: the app count going up, new apps (with who installed them: `via adb`, `no icon`, `starts at boot`, `draws over apps`, `installs apps`), apps removed, turned on or off, updated, or re-signed with a different key; the Fire OS build;
+- the TV health check (`expected.conf`): debloated apps back on, settings reset (watched live), Guard not the accessibility service;
+- new accessibility services, notification listeners, keyboards and device admins;
+- settings: HTTP proxy, private DNS, always-on VPN, install verifier, wireless debugging, unknown sources, default keyboard.
+
+A new finding shows a red banner at the top of the screen for 20 seconds. The banner can't be focused, so it never takes a key press from what's playing. If the screen is off, the banner waits for the next screen-on. Each finding is also appended to `/sdcard/Android/media/io.github.vladislavekimtcov.firetvquick/watch.log`. Accepting makes the current state the new baseline. Health issues can't be accepted: they stay until the TV matches `expected.conf` again. A finding that undoes itself (the app is uninstalled, or the setting is put back) clears on its own.
+
+Limits: anyone who has ADB can turn the watch off or uninstall it. It catches the drive-by kind of attack, such as a worm that scans port 5555 and installs a hidden miner, but not someone who knows the watch is there. Your real protection is ADB key authorization (`ro.adb.secure=1`): never accept an "Allow debugging?" prompt you didn't cause.
 
 ### Uninstall
 

@@ -36,6 +36,10 @@
     <string name="health_ok">All as set</string>
     <string name="health_no_conf">No expected.conf file</string>
 
+    <string name="watch_ok">All as set · %1$d apps watched since %2$s</string>
+    <string name="watch_accept">OK: accept all of these as normal</string>
+    <string name="watch_accepted">Accepted · %1$d apps</string>
+
     <string name="idle_pause">Auto-switch</string>
     <string name="idle_pause_active">After %1$d min</string>
     <string name="idle_pause_morning">Paused until morning</string>
