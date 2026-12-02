@@ -616,6 +616,7 @@ public final class Panel {
             }
             sub.setSingleLine();
             sub.setEllipsize(TextUtils.TruncateAt.END);
+            sub.setMarqueeRepeatLimit(-1);
             LayoutParams sl = new LayoutParams(-1, -2);
             sl.topMargin = dp(6);
             sl.leftMargin = dp(32);
@@ -632,6 +633,8 @@ public final class Panel {
             label.setTextColor(focused ? ink : TEXT);
             value.setTextColor(focused ? ink : TEXT);
             sub.setTextColor(focused ? (ink & 0x00FFFFFF) | 0xB3000000 : MUTED);
+            sub.setEllipsize(focused ? TextUtils.TruncateAt.MARQUEE : TextUtils.TruncateAt.END);
+            sub.setSelected(focused);
             icon.setImageTintList(ColorStateList.valueOf(focused ? ink : accent));
             if (bar != null) {
                 bar.setColors(focused ? (ink & 0x00FFFFFF) | 0x40000000 : 0x26FFFFFF, focused ? ink : accent);
